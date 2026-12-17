@@ -1,1 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>台股 × 台幣</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body{font-family:-apple-system,sans-serif;margin:0;padding:12px;background:#fff;color:#111}
+  @media (prefers-color-scheme:dark){body{background:#111;color:#eee}}
+  h1{font-size:18px;margin:4px 0}
+  .box{height:220px;margin:12px 0}
+  .small{font-size:13px;opacity:.7}
+</style>
+</head>
+<body>
+<h1>加權指數 / 成交金額 vs 美元台幣</h1>
+<div class="small" id="meta">載入中…</div>
+<div class="box"><canvas id="c1"></canvas></div>
+<div class="box"><canvas id="c2"></canvas></div>
+<div id="corr"></div>
+<script>
+fetch('data.json').then(r=>r.json()).then(d=>{
+  document.getElementById('meta').textContent='更新：'+d.updated;
+  document.getElementById('corr').innerHTML=
+    '相關係數<br>指數 vs 匯率：'+d.corr.taiex_fx.toFixed(2)+
+    '<br>成交金額 vs 匯率：'+d.corr.volume_fx.toFixed(2);
+  const opt={maintainAspectRatio:false,pointRadius:0,scales:{y:{position:'left'},y2:{position:'right',grid:{drawOnChartArea:false}}}};
+  new Chart(c1,{type:'line',data:{labels:d.dates,datasets:[
+    {label:'加權指數',data:d.taiex,yAxisID:'y'},
+    {label:'USD/TWD',data:d.usdtwd,yAxisID:'y2'}]},options:opt});
+  new Chart(c2,{type:'bar',data:{labels:d.dates,datasets:[{label:'成交金額',data:d.volume}]},
+    options:{maintainAspectRatio:false}});
+});
+</script>
+</body>
+</html>
 
