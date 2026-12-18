@@ -10,8 +10,18 @@
   body{font-family:-apple-system,sans-serif;margin:0;padding:12px;background:#fff;color:#111}
   @media (prefers-color-scheme:dark){body{background:#111;color:#eee}}
   h1{font-size:18px;margin:4px 0}
+  h2{font-size:16px;margin:22px 0 6px}
   .box{height:220px;margin:12px 0}
   .small{font-size:13px;opacity:.7}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+  .card{border:1px solid #8884;border-radius:8px;padding:8px}
+  .card b{display:block;font-size:12px;opacity:.7;font-weight:normal}
+  .card span{font-size:18px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:4px 2px;text-align:right;border-bottom:1px solid #8883}
+  th:first-child,td:first-child{text-align:left}
+  .up{color:#e53935}.down{color:#2e9e4f}
+  .wrap{overflow-x:auto}
 </style>
 </head>
 <body>
@@ -20,8 +30,27 @@
 <div class="box"><canvas id="c1"></canvas></div>
 <div class="box"><canvas id="c2"></canvas></div>
 <div id="corr"></div>
+
+<h2>三大法人買賣超（億元）</h2>
+<div class="small" id="cmeta"></div>
+<div class="cards" id="cards"></div>
+<div class="box"><canvas id="c3"></canvas></div>
+
+<h2>融資餘額（億元）</h2>
+<div class="box"><canvas id="c4"></canvas></div>
+
+<h2>近十日明細</h2>
+<div class="wrap"><table id="tbl"></table></div>
+<div class="small">買超紅、賣超綠（台股慣例）。單位：億元；融資張數為張。資料來源：證交所，收盤後更新，融資約晚上才會補齊。</div>
+
 <script>
+Chart.defaults.color = matchMedia('(prefers-color-scheme:dark)').matches ? '#ccc' : '#444';
+const fmt=(v,d=2)=>v==null?'—':Number(v).toLocaleString('zh-TW',{minimumFractionDigits:d,maximumFractionDigits:d});
+const sgn=v=>v==null?'':(v>0?'up':(v<0?'down':''));
+const pl=v=>v==null?'—':(v>0?'+':'')+fmt(v);
+
 fetch('data.json').then(r=>r.json()).then(d=>{
+  if(!d.dates) return;
   document.getElementById('meta').textContent='更新：'+d.updated;
   document.getElementById('corr').innerHTML=
     '相關係數<br>指數 vs 匯率：'+d.corr.taiex_fx.toFixed(2)+
@@ -32,8 +61,45 @@ fetch('data.json').then(r=>r.json()).then(d=>{
     {label:'USD/TWD',data:d.usdtwd,yAxisID:'y2'}]},options:opt});
   new Chart(c2,{type:'bar',data:{labels:d.dates,datasets:[{label:'成交金額',data:d.volume}]},
     options:{maintainAspectRatio:false}});
-});
+}).catch(()=>{});
+
+fetch('chips.json').then(r=>r.json()).then(c=>{
+  const all=c.days||[];
+  if(!all.length){document.getElementById('cmeta').textContent='尚無資料';return;}
+  const last10=all.slice(-10);
+  const t=all[all.length-1];
+  const lbl=last10.map(x=>x.date.slice(5));
+  document.getElementById('cmeta').textContent='最新交易日：'+t.date+'　更新：'+c.updated;
+
+  const items=[['外資',t.foreign],['投信',t.trust],['自營商',t.dealer],['合計',t.total]];
+  let h=items.map(([n,v])=>`<div class="card"><b>${n}</b><span class="${sgn(v)}">${pl(v)}</span></div>`).join('');
+  h+=`<div class="card"><b>融資餘額</b><span>${fmt(t.marginBal)}</span></div>`;
+  h+=`<div class="card"><b>融資增減</b><span class="${sgn(t.marginChg)}">${pl(t.marginChg)}</span></div>`;
+  document.getElementById('cards').innerHTML=h;
+
+  new Chart(c3,{type:'bar',data:{labels:lbl,datasets:[
+    {label:'外資',data:last10.map(x=>x.foreign)},
+    {label:'投信',data:last10.map(x=>x.trust)},
+    {label:'自營商',data:last10.map(x=>x.dealer)}]},
+    options:{maintainAspectRatio:false}});
+
+  new Chart(c4,{data:{labels:lbl,datasets:[
+    {type:'line',label:'融資餘額',data:last10.map(x=>x.marginBal),yAxisID:'y',spanGaps:true},
+    {type:'bar',label:'增減',data:last10.map(x=>x.marginChg),yAxisID:'y2'}]},
+    options:{maintainAspectRatio:false,scales:{y:{position:'left'},y2:{position:'right',grid:{drawOnChartArea:false}}}}});
+
+  let rows='<tr><th>日期</th><th>外資</th><th>投信</th><th>自營</th><th>合計</th><th>融資餘額</th><th>增減</th></tr>';
+  for(const x of last10.slice().reverse()){
+    rows+=`<tr><td>${x.date.slice(5)}</td>
+      <td class="${sgn(x.foreign)}">${pl(x.foreign)}</td>
+      <td class="${sgn(x.trust)}">${pl(x.trust)}</td>
+      <td class="${sgn(x.dealer)}">${pl(x.dealer)}</td>
+      <td class="${sgn(x.total)}">${pl(x.total)}</td>
+      <td>${fmt(x.marginBal)}</td>
+      <td class="${sgn(x.marginChg)}">${pl(x.marginChg)}</td></tr>`;
+  }
+  document.getElementById('tbl').innerHTML=rows;
+}).catch(()=>{document.getElementById('cmeta').textContent='尚無資料';});
 </script>
 </body>
 </html>
-
