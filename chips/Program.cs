@@ -1,132 +1,101 @@
+// 第 1 天：抓某一天的上市行情 + 三大法人，存成 data/daily/yyyy-MM-dd.json
+// 用法：dotnet run -- 2026-12-18
 using System.Globalization;
+using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
-var outPath = args.Length > 0 ? args[0] : "docs/chips.json";
-using var http = new HttpClient();
-http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
+var date = args.Length > 0
+    ? DateOnly.ParseExact(args[0], "yyyy-MM-dd", CultureInfo.InvariantCulture)
+    : DateOnly.FromDateTime(DateTime.Today);
+var ymd = date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
 
-// 讀回舊資料，只補抓缺少的日期
-var days = new SortedDictionary<string, JsonObject>();
-var closed = new HashSet<string>();
-if (File.Exists(outPath))
+using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 StockWatch");
+
+const string Base = "https://www.twse.com.tw/rwd/zh";
+
+using var quotes = await GetJson($"{Base}/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json");
+await Task.Delay(5000); // 放慢請求，避免被擋
+using var insti = await GetJson($"{Base}/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json");
+
+if (!IsOk(quotes) || !IsOk(insti))
 {
-    try
-    {
-        var old = JsonNode.Parse(File.ReadAllText(outPath))!;
-        foreach (var n in old["days"]?.AsArray() ?? new JsonArray())
-            days[n!["date"]!.ToString()] = n.DeepClone().AsObject();
-        foreach (var c in old["closed"]?.AsArray() ?? new JsonArray())
-            closed.Add(c!.ToString());
-    }
-    catch (Exception e) { Console.WriteLine($"舊檔讀取失敗：{e.Message}"); }
+    Console.WriteLine($"{date:yyyy-MM-dd} 沒有完整資料（假日或尚未公布），不存檔。");
+    return 1;
 }
 
-var today = DateTime.UtcNow.AddHours(8).Date;
-for (int i = 0; i < 25; i++)
+// 三大法人：代號 -> 合計買賣超股數
+var net = new Dictionary<string, long>();
+foreach (var r in Rows(insti.RootElement))
 {
-    var d = today.AddDays(-i);
-    if (d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
-    var key = d.ToString("yyyy-MM-dd");
-    if (closed.Contains(key)) continue;
-
-    days.TryGetValue(key, out var rec);
-    bool needInst = rec == null;
-    bool needMargin = rec == null || rec["marginBal"] == null;
-    if (!needInst && !needMargin) continue;
-    if (!needInst && i > 3) continue; // 太舊且融資缺值，不再重抓
-
-    // 1) 三大法人買賣金額統計表
-    if (needInst)
-    {
-        var j = await GetJson($"https://www.twse.com.tw/rwd/zh/fund/BFI82U?dayDate={d:yyyyMMdd}&type=day&response=json");
-        await Task.Delay(2500);
-        if (j == null || j["stat"]?.ToString() != "OK" || j["data"] is not JsonArray rows)
-        {
-            if (d < today) closed.Add(key); // 過去日期查無資料視為休市
-            continue;
-        }
-        double foreign = 0, trust = 0, dealer = 0, total = 0;
-        bool hasTotal = false;
-        foreach (var r in rows)
-        {
-            var name = r![0]!.ToString();
-            var diff = ToYi(Num(r[3]!.ToString()));
-            if (name.Contains("外資及陸資")) foreign += diff;
-            else if (name.Contains("外資自營商")) foreign += diff;
-            else if (name.Contains("投信")) trust += diff;
-            else if (name.Contains("自營商")) dealer += diff; // 自行買賣 + 避險
-            else if (name.Contains("合計")) { total = diff; hasTotal = true; }
-        }
-        if (!hasTotal) total = foreign + trust + dealer;
-        rec = new JsonObject
-        {
-            ["date"] = key,
-            ["foreign"] = Math.Round(foreign, 2),
-            ["trust"] = Math.Round(trust, 2),
-            ["dealer"] = Math.Round(dealer, 2),
-            ["total"] = Math.Round(total, 2)
-        };
-        days[key] = rec;
-    }
-
-    // 2) 信用交易統計（融資）；通常比法人資料晚公布
-    if (needMargin && rec != null)
-    {
-        var m = await GetJson($"https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={d:yyyyMMdd}&selectType=MS&response=json");
-        await Task.Delay(2500);
-        JsonArray? mrows = (m?["tables"]?[0]?["data"] as JsonArray) ?? (m?["creditList"] as JsonArray);
-        if (m?["stat"]?.ToString() == "OK" && mrows != null)
-        {
-            foreach (var r in mrows)
-            {
-                var name = r![0]!.ToString();
-                // 欄位：項目, 買進, 賣出, 現金(券)償還, 前日餘額, 今日餘額
-                if (name.Contains("融資金額"))
-                {
-                    double prev = Num(r[4]!.ToString()), now = Num(r[5]!.ToString());
-                    rec["marginBal"] = Math.Round(now / 1e5, 2);        // 仟元 -> 億元
-                    rec["marginChg"] = Math.Round((now - prev) / 1e5, 2);
-                }
-                else if (name.Contains("融資"))
-                {
-                    double prev = Num(r[4]!.ToString()), now = Num(r[5]!.ToString());
-                    rec["marginLots"] = now;                            // 張
-                    rec["marginLotsChg"] = now - prev;
-                }
-            }
-        }
-        else Console.WriteLine($"{key} 融資尚無資料");
-    }
+    var v = Num(r["三大法人買賣超股數"]);
+    if (v is not null) net[r["證券代號"].Trim()] = (long)v.Value;
 }
 
-if (days.Count == 0) { Console.WriteLine("無資料，不寫入。"); return; }
+// 行情在多個表格之中，找出有「證券代號」和「收盤價」的那一個
+var table = quotes.RootElement.GetProperty("tables").EnumerateArray()
+    .First(t => HasField(t, "證券代號") && HasField(t, "收盤價"));
 
-var arr = new JsonArray();
-foreach (var k in days.Keys.OrderBy(x => x).TakeLast(30)) arr.Add(days[k]);
-var closedArr = new JsonArray();
-foreach (var c in closed.OrderBy(x => x).TakeLast(60)) closedArr.Add(c);
-var root = new JsonObject
+var stocks = Rows(table)
+    .Where(r => IsCommonStock(r["證券代號"].Trim()))
+    .Select(r =>
+    {
+        var code = r["證券代號"].Trim();
+        return new Stock(
+            code,
+            r["證券名稱"].Trim(),
+            Num(r["開盤價"]),
+            Num(r["最高價"]),
+            Num(r["最低價"]),
+            Num(r["收盤價"]),
+            (long)(Num(r["成交股數"]) ?? 0),
+            net.TryGetValue(code, out var n) ? n : 0);
+    })
+    .ToList();
+
+Directory.CreateDirectory(Path.Combine("data", "daily"));
+var path = Path.Combine("data", "daily", $"{date:yyyy-MM-dd}.json");
+var options = new JsonSerializerOptions
 {
-    ["updated"] = DateTime.UtcNow.AddHours(8).ToString("yyyy-MM-dd HH:mm"),
-    ["closed"] = closedArr,
-    ["days"] = arr
+    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
 };
-Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
-File.WriteAllText(outPath, root.ToJsonString());
-Console.WriteLine($"OK {arr.Count} days");
+await File.WriteAllTextAsync(path, JsonSerializer.Serialize(stocks, options));
+Console.WriteLine($"已存 {stocks.Count} 檔 -> {path}");
+return 0;
 
-async Task<JsonNode?> GetJson(string url)
+async Task<JsonDocument> GetJson(string url) =>
+    JsonDocument.Parse(await http.GetStringAsync(url));
+
+static bool IsOk(JsonDocument d) =>
+    d.RootElement.TryGetProperty("stat", out var s) && s.GetString() == "OK";
+
+static bool HasField(JsonElement table, string name) =>
+    table.TryGetProperty("fields", out var f) &&
+    f.EnumerateArray().Any(x => x.GetString() == name);
+
+// 把 fields + data 轉成「欄位名稱 -> 值」
+static IEnumerable<Dictionary<string, string>> Rows(JsonElement table)
 {
-    try { return JsonNode.Parse(await http.GetStringAsync(url)); }
-    catch (Exception e) { Console.WriteLine($"{url} failed: {e.Message}"); return null; }
+    var fields = table.GetProperty("fields").EnumerateArray()
+        .Select(x => x.GetString()!).ToArray();
+
+    foreach (var row in table.GetProperty("data").EnumerateArray())
+    {
+        var values = row.EnumerateArray().Select(x => x.ToString()).ToArray();
+        yield return fields.Zip(values).ToDictionary(p => p.First, p => p.Second);
+    }
 }
 
-static double Num(string s)
-{
-    s = s.Replace(",", "").Replace("+", "").Trim();
-    return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
-}
+// 去掉千分位；"--"（當天沒成交）回傳 null
+static decimal? Num(string s) =>
+    decimal.TryParse(s.Replace(",", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var v)
+        ? v : null;
 
-// 證交所 JSON 的金額單位是「元」；若已是億元則不轉換
-static double ToYi(double v) => Math.Abs(v) > 1_000_000 ? v / 1e8 : v;
+// 普通股：4 碼數字，排除 00 開頭（ETF）和 91 開頭（TDR）
+static bool IsCommonStock(string code) =>
+    code.Length == 4 && code.All(char.IsAsciiDigit) &&
+    !code.StartsWith("00") && !code.StartsWith("91");
+
+record Stock(string Code, string Name, decimal? Open, decimal? High, decimal? Low,
+             decimal? Close, long Volume, long InstNet);
